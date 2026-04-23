@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Rate Sheet Builder — Depositions by Filevine</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Trebuchet MS',sans-serif;background:#eef0f2}
+input[type=number]::-webkit-inner-spin-button{opacity:1}
+.hov{transition:all .18s;cursor:pointer}
+.hov:hover{box-shadow:0 4px 20px rgba(0,0,0,.13);transform:translateY(-1px)}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const{useState,useRef}=React;
+const TEAL="#3a7d6e",GREEN="#2d9a6e",BORDER="#e0e0e0",DARK="#1a2e42",NAV="#0d1b2a";
+let _id=500;const uid=()=>++_id;
+const CL_KEY="fv_clients_v1",PR_KEY="fv_proposals_v1";
+
+// ── HELPERS ───────────────────────────────────────────────────────────────────
+const money=n=>{const x=parseFloat(n);return isNaN(x)?"$0.00":"$"+x.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2})};
+const fmtDate=iso=>{try{return new Date(iso).toLocaleDateString("en-US",{month:"short",day:"numeric",year:"numeric"})}catch{return""}};
+const calcRow=row=>{
+  const list=parseFloat(row.listPrice)||0,units=parseFloat(row.units)||0;
+  const net=parseFloat(row.netPrice)>=0?parseFloat(row.netPrice):list;
+  const discount=list>0&&net<list?((list-net)/list)*100:0;
+  return{net,annual:net*units,savings:Math.max(0,(units*list)-(units*net)),discount};
+};
+const hasDiscount=rows=>rows.some(r=>{const l=parseFloat(r.listPrice)||0,n=parseFloat(r.netPrice);return!isNaN(n)&&n<l;});
+const ld=key=>{try{const d=localStorage.getItem(key);return d?JSON.parse(d):[]}catch{return[]}};
+const sv=(key,val)=>{try{localStorage.setItem(key,JSON.stringify(val))}catch{}};
+
+const blankProposal=(clientId,clientName)=>({
+  id:"p_"+Date.now()+"_"+uid(),clientId,clientName,
+  proposalName:"Rate Sheet "+new Date().toLocaleDateString("en-US",{month:"short",year:"numeric"}),
+  effectiveDate:new Date().toLocaleDateString("en-US",{month:"long",year:"numeric"}),
+  createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),
+  logo:null,billing:"monthly",showTerms:true,pricingValidDate:"",
+  hostedRows:[{id:uid(),name:"Filevine Depositions",feeType:"Per Hour",units:30,listPrice:350,netPrice:350}],
+  nonHostedRows:[{id:uid(),name:"Depo CoPilot",feeType:"Depo / Year",units:10,listPrice:200,netPrice:200},{id:uid(),name:"Depo Imports",feeType:"Depo / Year",units:10,listPrice:150,netPrice:150}],
+  oneTimeRows:[{id:uid(),name:"Implementation",feeType:"One-time",units:1,listPrice:1000,netPrice:0}],
+  baseTerms:[{id:uid(),label:"Minimum Cost",note:"Certified Transcript",value:"$500",valueNote:""},{id:uid(),label:"Per Page Rate",note:"",value:"$7",valueNote:"/ page"}],
+  remoteTerms:[{id:uid(),label:"Appearance Fee",note:"Up to 4 hours",value:"$190",valueNote:"flat"},{id:uid(),label:"Appearance Fee",note:"Full Day",value:"$375",valueNote:"flat"}],
+  inPersonTerms:[{id:uid(),label:"Appearance Fee",note:"Up to 4 hours",value:"$505",valueNote:"flat"},{id:uid(),label:"Appearance Fee",note:"Full Day",value:"$690",valueNote:"flat"}],
+});
+
+// ── SHARED UI ─────────────────────────────────────────────────────────────────
+const SL=({children})=><div style={{background:TEAL,color:"#fff",fontSize:9,fontWeight:700,letterSpacing:"0.2em",textTransform:"uppercase",padding:"5px 10px"}}>{children}</div>;
+const TSH=({children})=><div style={{padding:"5px 14px",background:"#f4fbf8",borderTop:"1px solid #e8f0ed",borderBottom:"1px solid #e8f0ed",fontSize:8.5,fontWeight:700,color:TEAL,letterSpacing:"0.14em",textTransform:"uppercase"}}>{children}</div>;
+const RmBtn=({onClick})=><button onClick={onClick} onMouseEnter={e=>e.currentTarget.style.color="#e05050"} onMouseLeave={e=>e.currentTarget.style.color="#d0d0d0"} style={{background:"none",border:"none",color:"#d0d0d0",cursor:"pointer",fontSize:16,padding:"0 2px",flexShrink:0,transition:"color .15s"}}>×</button>;
+const AddBtn=({label,onClick})=><button onClick={onClick} style={{background:"none",border:`1px dashed ${TEAL}`,color:TEAL,fontSize:9,fontWeight:600,letterSpacing:"0.1em",textTransform:"uppercase",padding:"3px 10px",cursor:"pointer",borderRadius:2,marginTop:6}}>+ {label}</button>;
+const Field=({value,onChange,type,style,placeholder})=><input value={value??""} placeholder={placeholder||""} type={type==="number"?"number":"text"} min={type==="number"?0:undefined} onChange={e=>onChange(type==="number"?(e.target.value===""?"":parseFloat(e.target.value)||0):e.target.value)} style={{border:"none",background:"transparent",width:"100%",fontFamily:"inherit",fontSize:"inherit",color:"inherit",fontWeight:"inherit",outline:"none",padding:0,textAlign:"inherit",...(style||{})}}/>;
+
+const Modal=({children,onClose})=>(
+  <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.45)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:1000}} onClick={onClose}>
+    <div onClick={e=>e.stopPropagation()} style={{background:"#fff",borderRadius:6,padding:"32px",width:460,boxShadow:"0 8px 40px rgba(0,0,0,.22)",maxHeight:"90vh",overflowY:"auto"}}>{children}</div>
+  </div>
+);
+const MTitle=({children})=><div style={{fontFamily:"Georgia,serif",fontSize:18,fontWeight:700,color:DARK,marginBottom:6}}>{children}</div>;
+const MSub=({children})=><div style={{fontSize:12,color:"#888",marginBottom:20,lineHeight:1.5}}>{children}</div>;
+const Btn=({children,onClick,style={}})=><button onClick={onClick} style={{padding:"9px 20px",fontSize:12,fontWeight:700,cursor:"pointer",borderRadius:3,...style}}>{children}</button>;
+const iBase={border:`1px solid ${BORDER}`,borderRadius:3,padding:"9px 11px",fontSize:13,color:"#333",width:"100%",outline:"none",fontFamily:"inherit"};
+
+// ── MODALS ────────────────────────────────────────────────────────────────────
+const NewClientModal=({onConfirm,onClose})=>{
+  const[name,setName]=useState("");
+  return<Modal onClose={onClose}>
+    <MTitle>New Client</MTitle><MSub>Create a folder to organise proposals for this client.</MSub>
+    <input autoFocus value={name} onChange={e=>setName(e.target.value)} placeholder="Client / Firm name" style={{...iBase,fontSize:15,fontFamily:"Georgia,serif",fontWeight:700}} onKeyDown={e=>e.key==="Enter"&&name.trim()&&onConfirm(name.trim())}/>
+    <div style={{display:"flex",gap:10,justifyContent:"flex-end",marginTop:20}}>
+      <Btn onClick={onClose} style={{background:"#fff",border:`1px solid ${BORDER}`,color:"#555"}}>Cancel</Btn>
+      <Btn onClick={()=>name.trim()&&onConfirm(name.trim())} style={{background:name.trim()?TEAL:"#ccc",color:"#fff",border:"none"}}>Create Client</Btn>
+    </div>
+  </Modal>;
+};
+
+const NewProposalModal=({clients,preselectedClientId,onConfirm,onClose})=>{
+  const[mode,setMode]=useState(preselectedClientId?"existing":"choose");
+  const[selectedClientId,setSelectedClientId]=useState(preselectedClientId||"");
+  const[newClientName,setNewClientName]=useState("");
+  const[proposalName,setProposalName]=useState("Rate Sheet "+new Date().toLocaleDateString("en-US",{month:"short",year:"numeric"}));
+  const canSubmit=proposalName.trim()&&(selectedClientId||(mode==="newclient"&&newClientName.trim()));
+  const ri=(sel,onClick,label)=><div onClick={onClick} style={{padding:"9px 14px",cursor:"pointer",background:sel?"#f0faf6":"#fff",borderBottom:`1px solid ${BORDER}`,display:"flex",alignItems:"center",gap:10,transition:"background .15s"}}>
+    <div style={{width:14,height:14,borderRadius:"50%",border:`2px solid ${sel?TEAL:BORDER}`,background:sel?TEAL:"transparent",flexShrink:0}}/>
+    <span style={{fontSize:13,fontWeight:sel?600:400,color:DARK}}>{label}</span>
+  </div>;
+  return<Modal onClose={onClose}>
+    <MTitle>New Proposal</MTitle><MSub>Choose a client folder for this proposal.</MSub>
+    <div style={{marginBottom:16}}>
+      <div style={{fontSize:9,fontWeight:600,color:"#aaa",letterSpacing:"0.12em",textTransform:"uppercase",marginBottom:6}}>Proposal Name</div>
+      <input value={proposalName} onChange={e=>setProposalName(e.target.value)} style={iBase} placeholder="e.g. Rate Sheet April 2026"/>
+    </div>
+    <div style={{fontSize:9,fontWeight:600,color:"#aaa",letterSpacing:"0.12em",textTransform:"uppercase",marginBottom:8}}>Client</div>
+    {clients.length>0&&<div style={{border:`1px solid ${BORDER}`,borderRadius:4,marginBottom:10,maxHeight:180,overflowY:"auto"}}>
+      {clients.map(c=>ri(selectedClientId===c.id&&mode==="existing",()=>{setSelectedClientId(c.id);setMode("existing");},c.name))}
+    </div>}
+    <div onClick={()=>{setMode("newclient");setSelectedClientId("");}} style={{padding:"9px 14px",cursor:"pointer",background:mode==="newclient"?"#f0faf6":"#fafafa",border:`1px dashed ${mode==="newclient"?TEAL:BORDER}`,borderRadius:4,display:"flex",alignItems:"center",gap:10,marginBottom:mode==="newclient"?8:0,transition:"all .15s"}}>
+      <div style={{width:14,height:14,borderRadius:"50%",border:`2px solid ${mode==="newclient"?TEAL:BORDER}`,background:mode==="newclient"?TEAL:"transparent",flexShrink:0}}/>
+      <span style={{fontSize:13,color:mode==="newclient"?TEAL:"#888"}}>+ Create new client</span>
+    </div>
+    {mode==="newclient"&&<input autoFocus value={newClientName} onChange={e=>setNewClientName(e.target.value)} placeholder="Client / Firm name" style={{...iBase,marginTop:4}} onKeyDown={e=>e.key==="Enter"&&canSubmit&&onConfirm({selectedClientId,newClientName:newClientName.trim(),proposalName:proposalName.trim()})}/>}
+    <div style={{display:"flex",gap:10,justifyContent:"flex-end",marginTop:24}}>
+      <Btn onClick={onClose} style={{background:"#fff",border:`1px solid ${BORDER}`,color:"#555"}}>Cancel</Btn>
+      <Btn onClick={()=>canSubmit&&onConfirm({selectedClientId,newClientName:newClientName.trim(),proposalName:proposalName.trim()})} style={{background:canSubmit?TEAL:"#ccc",color:"#fff",border:"none",pointerEvents:canSubmit?"auto":"none"}}>Create Proposal</Btn>
+    </div>
+  </Modal>;
+};
+
+const SaveAsModal=({currentName,clients,currentClientId,onConfirm,onClose})=>{
+  const[name,setName]=useState(currentName+" (copy)");
+  const[clientId,setClientId]=useState(currentClientId);
+  return<Modal onClose={onClose}>
+    <MTitle>Save As New Proposal</MTitle><MSub>Creates a copy. The original remains unchanged.</MSub>
+    <div style={{marginBottom:14}}>
+      <div style={{fontSize:9,fontWeight:600,color:"#aaa",letterSpacing:"0.12em",textTransform:"uppercase",marginBottom:6}}>Proposal Name</div>
+      <input value={name} onChange={e=>setName(e.target.value)} style={iBase}/>
+    </div>
+    <div style={{fontSize:9,fontWeight:600,color:"#aaa",letterSpacing:"0.12em",textTransform:"uppercase",marginBottom:8}}>Save to Client</div>
+    <div style={{border:`1px solid ${BORDER}`,borderRadius:4,marginBottom:20,maxHeight:200,overflowY:"auto"}}>
+      {clients.map(c=><div key={c.id} onClick={()=>setClientId(c.id)} style={{padding:"9px 14px",cursor:"pointer",background:clientId===c.id?"#f0faf6":"#fff",borderBottom:`1px solid ${BORDER}`,display:"flex",alignItems:"center",gap:10,transition:"background .15s"}}>
+        <div style={{width:13,height:13,borderRadius:"50%",border:`2px solid ${clientId===c.id?TEAL:BORDER}`,background:clientId===c.id?TEAL:"transparent",flexShrink:0}}/>
+        <span style={{fontSize:13,fontWeight:clientId===c.id?600:400,color:DARK}}>{c.name}</span>
+      </div>)}
+    </div>
+    <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}>
+      <Btn onClick={onClose} style={{background:"#fff",border:`1px solid ${BORDER}`,color:"#555"}}>Cancel</Btn>
+      <Btn onClick={()=>name.trim()&&clientId&&onConfirm({name:name.trim(),clientId})} style={{background:name.trim()&&clientId?TEAL:"#ccc",color:"#fff",border:"none"}}>Save Copy</Btn>
+    </div>
+  </Modal>;
+};
+
+const ConfirmModal=({title,body,onConfirm,onClose})=>(
+  <Modal onClose={onClose}>
+    <MTitle>{title}</MTitle><MSub>{body}</MSub>
+    <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}>
+      <Btn onClick={onClose} style={{background:"#fff",border:`1px solid ${BORDER}`,color:"#555"}}>Cancel</Btn>
+      <Btn onClick={onConfirm} style={{background:"#e05050",color:"#fff",border:"none"}}>Delete</Btn>
+    </div>
+  </Modal>
+);
+
+// ── EDITOR TABLE ──────────────────────────────────────────────────────────────
+const tdS={padding:"7px 8px",borderBottom:"1px solid #f2f2f2",color:DARK,fontSize:12,verticalAlign:"middle"};
+const thS={fontSize:8.5,fontWeight:600,letterSpacing:"0.13em",textTransform:"uppercase",color:"#aaa",padding:"6px 8px",borderBottom:`1px solid ${BORDER}`,textAlign:"left",whiteSpace:"nowrap"};
+const EC=()=><colgroup><col style={{width:"22%"}}/><col style={{width:"13%"}}/><col style={{width:"9%"}}/><col style={{width:"12%"}}/><col style={{width:"10%"}}/><col style={{width:"13%"}}/><col style={{width:"13%"}}/><col style={{width:"8%"}}/></colgroup>;
+const EH=({lc})=><thead><tr><th style={thS}>Service</th><th style={thS}>Fee Type</th><th style={{...thS,textAlign:"right"}}>Units</th><th style={{...thS,textAlign:"right"}}>List Price</th><th style={{...thS,textAlign:"right"}}>Net Price</th><th style={{...thS,textAlign:"right"}}>Discount %</th><th style={{...thS,textAlign:"right"}}>{lc}</th><th style={thS}/></tr></thead>;
+
+const SR=({row,setter})=>{
+  const{annual,discount}=calcRow(row);
+  const upd=(f,v)=>setter(rows=>rows.map(r=>r.id===row.id?{...r,[f]:v}:r));
+  return<tr>
+    <td style={tdS}><Field value={row.name} onChange={v=>upd("name",v)} style={{fontWeight:500}}/></td>
+    <td style={tdS}><Field value={row.feeType} onChange={v=>upd("feeType",v)} style={{color:"#bbb",fontSize:10}}/></td>
+    <td style={{...tdS,textAlign:"right"}}><Field value={row.units} onChange={v=>upd("units",v)} type="number" style={{textAlign:"right"}}/></td>
+    <td style={{...tdS,textAlign:"right"}}><Field value={row.listPrice} onChange={v=>upd("listPrice",v)} type="number" style={{textAlign:"right"}}/></td>
+    <td style={{...tdS,textAlign:"right"}}><Field value={row.netPrice} onChange={v=>upd("netPrice",Math.max(0,v))} type="number" style={{textAlign:"right",fontWeight:600}}/></td>
+    <td style={{...tdS,textAlign:"right",color:discount>0?GREEN:"#ccc",fontWeight:discount>0?600:400,fontSize:11}}>{discount>0?`${discount.toFixed(1)}%`:"—"}</td>
+    <td style={{...tdS,textAlign:"right",fontWeight:700}}>{money(annual)}</td>
+    <td style={{...tdS,textAlign:"center"}}><RmBtn onClick={()=>setter(rows=>rows.filter(r=>r.id!==row.id))}/></td>
+  </tr>;
+};
+
+const OTR=({row,setter})=>{
+  const{savings,discount}=calcRow(row);
+  const upd=(f,v)=>setter(rows=>rows.map(r=>r.id===row.id?{...r,[f]:v}:r));
+  return<tr>
+    <td style={tdS}><Field value={row.name} onChange={v=>upd("name",v)} style={{fontWeight:500}}/></td>
+    <td style={tdS}><Field value={row.feeType} onChange={v=>upd("feeType",v)} style={{color:"#bbb",fontSize:10}}/></td>
+    <td style={{...tdS,textAlign:"right"}}><Field value={row.units} onChange={v=>upd("units",v)} type="number" style={{textAlign:"right"}}/></td>
+    <td style={{...tdS,textAlign:"right"}}><Field value={row.listPrice} onChange={v=>upd("listPrice",v)} type="number" style={{textAlign:"right"}}/></td>
+    <td style={{...tdS,textAlign:"right"}}><Field value={row.netPrice} onChange={v=>upd("netPrice",Math.max(0,v))} type="number" style={{textAlign:"right",fontWeight:600}}/></td>
+    <td style={{...tdS,textAlign:"right",color:discount>0?GREEN:"#ccc",fontWeight:discount>0?600:400,fontSize:11}}>{discount>0?`${discount.toFixed(1)}%`:"—"}</td>
+    <td style={{...tdS,textAlign:"right",color:GREEN,fontWeight:700}}>{money(savings)}</td>
+    <td style={{...tdS,textAlign:"center"}}><RmBtn onClick={()=>setter(rows=>rows.filter(r=>r.id!==row.id))}/></td>
+  </tr>;
+};
+
+// ── PREVIEW TABLE ─────────────────────────────────────────────────────────────
+const ptdS={padding:"7px 8px",borderBottom:"1px solid #f2f2f2",color:DARK,fontSize:11.5,verticalAlign:"middle"};
+const pthS={fontSize:8,fontWeight:600,letterSpacing:"0.13em",textTransform:"uppercase",color:"#aaa",padding:"6px 8px",borderBottom:`1px solid ${BORDER}`,whiteSpace:"nowrap"};
+
+const PVT=({rows,lastCol,isOneTime})=>{
+  const disc=hasDiscount(rows);
+  const CN=()=><colgroup><col style={{width:"34%"}}/><col style={{width:"16%"}}/><col style={{width:"12%"}}/><col style={{width:"18%"}}/><col style={{width:"20%"}}/></colgroup>;
+  const CD=()=><colgroup><col style={{width:"24%"}}/><col style={{width:"12%"}}/><col style={{width:"8%"}}/><col style={{width:"14%"}}/><col style={{width:"10%"}}/><col style={{width:"14%"}}/><col style={{width:"18%"}}/></colgroup>;
+  const HN=()=><thead><tr><th style={{...pthS,textAlign:"left"}}>Service</th><th style={{...pthS,textAlign:"left"}}>Fee Type</th><th style={{...pthS,textAlign:"right"}}>Units</th><th style={{...pthS,textAlign:"right"}}>Price</th><th style={{...pthS,textAlign:"right"}}>{lastCol}</th></tr></thead>;
+  const HD=()=><thead><tr><th style={{...pthS,textAlign:"left"}}>Service</th><th style={{...pthS,textAlign:"left"}}>Fee Type</th><th style={{...pthS,textAlign:"right"}}>Units</th><th style={{...pthS,textAlign:"right"}}>List Price</th><th style={{...pthS,textAlign:"right"}}>Discount</th><th style={{...pthS,textAlign:"right"}}>Net Price</th><th style={{...pthS,textAlign:"right"}}>{lastCol}</th></tr></thead>;
+  const RN=({row})=>{const{net,annual,savings}=calcRow(row);const val=isOneTime?money(savings):money(annual);const vs=isOneTime?{color:GREEN,fontWeight:700}:{fontWeight:700};return<tr><td style={{...ptdS,fontWeight:500}}>{row.name}</td><td style={{...ptdS,color:"#aaa",fontSize:10}}>{row.feeType}</td><td style={{...ptdS,textAlign:"right",fontWeight:600}}>{row.units}</td><td style={{...ptdS,textAlign:"right"}}>{money(net)}</td><td style={{...ptdS,textAlign:"right",...vs}}>{val}</td></tr>;};
+  const RD=({row})=>{const{net,annual,savings,discount}=calcRow(row);const val=isOneTime?money(savings):money(annual);const vs=isOneTime?{color:GREEN,fontWeight:700}:{fontWeight:700};return<tr><td style={{...ptdS,fontWeight:500}}>{row.name}</td><td style={{...ptdS,color:"#aaa",fontSize:10}}>{row.feeType}</td><td style={{...ptdS,textAlign:"right",fontWeight:600}}>{row.units}</td><td style={{...ptdS,textAlign:"right"}}>{discount>0?<span style={{textDecoration:"line-through",color:"#aaa"}}>{money(row.listPrice)}</span>:money(row.listPrice)}</td><td style={{...ptdS,textAlign:"right",color:discount>0?GREEN:"#aaa",fontWeight:discount>0?600:400}}>{discount>0?`${discount.toFixed(1)}%`:"—"}</td><td style={{...ptdS,textAlign:"right"}}>{money(net)}</td><td style={{...ptdS,textAlign:"right",...vs}}>{val}</td></tr>;};
+  return<table style={{width:"100%",borderCollapse:"collapse",tableLayout:"fixed"}}>{disc?<CD/>:<CN/>}{disc?<HD/>:<HN/>}<tbody>{rows.map(row=>disc?<RD key={row.id} row={row}/>:<RN key={row.id} row={row}/>)}</tbody></table>;
+};
+
+// ── TOTALS BAR ────────────────────────────────────────────────────────────────
+const TB=({totalAnnual,billingAmt,totalSavings,billing,showSavings})=>{
+  const lbl={annual:"Annual Total",quarterly:"Quarterly Total",monthly:"Monthly Total"}[billing];
+  return<div style={{display:"flex",border:`1.5px solid ${TEAL}`}}>
+    <div style={{flex:1,padding:"13px 18px",background:TEAL,borderRight:"1px solid rgba(255,255,255,.2)"}}>
+      <div style={{fontSize:8,fontWeight:600,letterSpacing:"0.18em",textTransform:"uppercase",color:"rgba(255,255,255,.5)",marginBottom:4}}>Annual Total</div>
+      <div style={{fontFamily:"Georgia,serif",fontSize:22,fontWeight:700,color:"#fff",lineHeight:1}}>{money(totalAnnual)}</div>
+      <div style={{fontSize:9,color:"rgba(255,255,255,.35)",marginTop:3}}>Per year</div>
+    </div>
+    <div style={{flex:1,padding:"13px 18px",borderRight:showSavings?`1px solid ${BORDER}`:"none"}}>
+      <div style={{fontSize:8,fontWeight:600,letterSpacing:"0.18em",textTransform:"uppercase",color:"#aaa",marginBottom:4}}>{lbl}</div>
+      <div style={{fontFamily:"Georgia,serif",fontSize:22,fontWeight:700,color:"#111",lineHeight:1}}>{money(billingAmt)}</div>
+      <div style={{fontSize:9,color:"#ccc",marginTop:3}}>Billed {billing}</div>
+    </div>
+    {showSavings&&<div style={{flex:1,padding:"13px 18px"}}>
+      <div style={{fontSize:8,fontWeight:600,letterSpacing:"0.18em",textTransform:"uppercase",color:"#aaa",marginBottom:4}}>Total Savings</div>
+      <div style={{fontFamily:"Georgia,serif",fontSize:22,fontWeight:700,color:GREEN,lineHeight:1}}>{money(totalSavings)}</div>
+      <div style={{fontSize:9,color:"#ccc",marginTop:3}}>All applied discounts</div>
+    </div>}
+  </div>;
+};
+
+// ── CLIENT PREVIEW ────────────────────────────────────────────────────────────
+const CP=({p,totalAnnual,billingAmt,totalSavings,showSavings,anyDiscount})=>(
+  <div style={{width:820,background:"#fff",padding:"44px 54px",display:"flex",flexDirection:"column",minHeight:1000}}>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",paddingBottom:13,borderBottom:`2.5px solid ${TEAL}`,marginBottom:22}}>
+      <div>{p.logo&&<img src={p.logo} alt="logo" style={{maxHeight:60,maxWidth:280,objectFit:"contain",display:"block"}}/>}<div style={{fontFamily:"Georgia,serif",fontSize:p.logo?14:21,fontWeight:700,color:"#111",marginTop:p.logo?5:0}}>{p.clientName}</div></div>
+      <div style={{textAlign:"right"}}><div style={{fontSize:12,fontWeight:700,color:TEAL,letterSpacing:"0.04em"}}>Depositions by Filevine</div><div style={{fontSize:9,color:"#aaa",letterSpacing:"0.1em",textTransform:"uppercase",marginTop:2}}>Rate Sheet · {p.effectiveDate}</div></div>
+    </div>
+    <div style={{marginBottom:16}}><SL>Hosted Depositions</SL><PVT rows={p.hostedRows} lastCol="Annual Total" isOneTime={false}/></div>
+    <div style={{marginBottom:16}}><SL>Non-Hosted Depositions</SL><PVT rows={p.nonHostedRows} lastCol="Annual Total" isOneTime={false}/></div>
+    <div style={{marginBottom:16}}><SL>One-Time Fees & Credits</SL><PVT rows={p.oneTimeRows} lastCol="Savings" isOneTime={true}/></div>
+    <div style={{marginBottom:18}}><TB totalAnnual={totalAnnual} billingAmt={billingAmt} totalSavings={totalSavings} billing={p.billing} showSavings={showSavings}/></div>
+    {p.showTerms&&<div style={{marginBottom:anyDiscount&&p.pricingValidDate?18:0}}>
+      <SL>Additional Terms</SL>
+      <div style={{background:"#f9fdfb",padding:"6px 14px",fontSize:10,color:"#888",fontStyle:"italic",borderLeft:`1px solid ${BORDER}`,borderRight:`1px solid ${BORDER}`,borderBottom:"1px solid #e8f0ed"}}>The following rates are not included in the contracted agreement and are billed on an as-needed basis only.</div>
+      <div style={{border:`1px solid ${BORDER}`,borderTop:"none"}}>
+        {p.baseTerms.map(t=><div key={t.id} style={{display:"flex",padding:"9px 14px",borderBottom:"1px solid #f2f2f2",justifyContent:"space-between",alignItems:"center"}}><div><div style={{fontSize:11,color:"#555"}}>{t.label}</div>{t.note&&<div style={{fontSize:9,color:"#bbb"}}>{t.note}</div>}</div><div style={{fontSize:13,fontWeight:500,color:"#111",whiteSpace:"nowrap"}}>{t.value}{t.valueNote?<span style={{fontSize:10,color:"#bbb",marginLeft:4}}>{t.valueNote}</span>:null}</div></div>)}
+        <TSH>Remote Depos — Appearance Fees</TSH>
+        {p.remoteTerms.map(t=><div key={t.id} style={{display:"flex",padding:"9px 14px",borderBottom:"1px solid #f2f2f2",justifyContent:"space-between",alignItems:"center"}}><div><div style={{fontSize:11,color:"#555"}}>{t.label}</div>{t.note&&<div style={{fontSize:9,color:"#bbb"}}>{t.note}</div>}</div><div style={{fontSize:13,fontWeight:500,color:"#111",whiteSpace:"nowrap"}}>{t.value}{t.valueNote?<span style={{fontSize:10,color:"#bbb",marginLeft:4}}>{t.valueNote}</span>:null}</div></div>)}
+        <TSH>In-Person Depos — Appearance Fees</TSH>
+        {p.inPersonTerms.map(t=><div key={t.id} style={{display:"flex",padding:"9px 14px",borderBottom:"1px solid #f2f2f2",justifyContent:"space-between",alignItems:"center"}}><div><div style={{fontSize:11,color:"#555"}}>{t.label}</div>{t.note&&<div style={{fontSize:9,color:"#bbb"}}>{t.note}</div>}</div><div style={{fontSize:13,fontWeight:500,color:"#111",whiteSpace:"nowrap"}}>{t.value}{t.valueNote?<span style={{fontSize:10,color:"#bbb",marginLeft:4}}>{t.valueNote}</span>:null}</div></div>)}
+      </div>
+    </div>}
+    {anyDiscount&&p.pricingValidDate&&<div style={{border:`1.5px solid ${TEAL}`,borderRadius:2,padding:"12px 18px",display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:18,background:"#f4fbf8"}}><div style={{fontSize:9,fontWeight:700,letterSpacing:"0.16em",textTransform:"uppercase",color:TEAL}}>Pricing Valid Through</div><div style={{fontFamily:"Georgia,serif",fontSize:17,fontWeight:700,color:DARK}}>{p.pricingValidDate}</div></div>}
+    <div style={{marginTop:"auto",paddingTop:13,borderTop:"1px solid #eee",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+      <div style={{fontSize:9,color:"#ccc"}}>Pricing reflects contracted volumes for {p.clientName}. Subject to Filevine service agreement terms.</div>
+      <div style={{fontSize:9,color:"#ccc"}}>{p.effectiveDate}</div>
+    </div>
+  </div>
+);
+
+// ── EDITOR PAGE ───────────────────────────────────────────────────────────────
+const EditorPage=({proposal,clients,onSave,onSaveAs,onBack})=>{
+  const[p,setP]=useState(()=>JSON.parse(JSON.stringify(proposal)));
+  const[view,setView]=useState("editor");
+  const[saved,setSaved]=useState(true);
+  const[saveMsg,setSaveMsg]=useState("");
+  const[showSaveAs,setShowSaveAs]=useState(false);
+  const[pdfLoading,setPdfLoading]=useState(false);
+  const fileInputRef=useRef(null);
+
+  const upd=patch=>{setP(prev=>({...prev,...patch}));setSaved(false)};
+  const handleSave=()=>{const u={...p,updatedAt:new Date().toISOString()};setP(u);onSave(u);setSaved(true);setSaveMsg("Saved ✓");setTimeout(()=>setSaveMsg(""),2000)};
+  const handleSaveAs=({name,clientId})=>{
+    const clientName=clients.find(c=>c.id===clientId)?.name||p.clientName;
+    const copy={...JSON.parse(JSON.stringify(p)),id:"p_"+Date.now()+"_"+uid(),proposalName:name,clientId,clientName,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+    onSaveAs(copy);setShowSaveAs(false);setSaveMsg("Saved as copy ✓");setTimeout(()=>setSaveMsg(""),2500);
+  };
+  const handleLogoUpload=file=>{if(!file||!file.type.startsWith("image/"))return;const r=new FileReader();r.onload=e=>upd({logo:e.target.result});r.readAsDataURL(file)};
+
+  const handleExportPDF=async()=>{
+    if(typeof html2canvas==="undefined"||typeof window.jspdf==="undefined"){
+      alert('PDF libraries not loaded.\n\nOpen this file directly in Chrome:\n1. Save the file to your computer\n2. In Chrome press Ctrl+O\n3. Select RateSheetBuilder.html');
+      return;
+    }
+    setPdfLoading(true);
+    try{
+      const el=document.getElementById('print-area');
+      el.style.cssText="position:fixed;left:0;top:0;z-index:9999;background:white;width:820px;";
+      await new Promise(r=>setTimeout(r,300));
+      const canvas=await html2canvas(el,{scale:2,useCORS:true,logging:false,backgroundColor:"#ffffff"});
+      el.style.cssText="position:fixed;left:-9999px;top:0;z-index:-1;width:820px;pointer-events:none;";
+      const{jsPDF}=window.jspdf;
+      const pdf=new jsPDF({orientation:"portrait",unit:"pt",format:"letter"});
+      const pageW=612,pageH=792,scale=pageW/canvas.width,scaledH=canvas.height*scale;
+      let y=0,pg=0;
+      while(y<scaledH){if(pg>0)pdf.addPage();pdf.addImage(canvas.toDataURL("image/jpeg",.95),"JPEG",0,-y,pageW,scaledH);y+=pageH;pg++;}
+      pdf.save(`${p.clientName} - ${p.proposalName||"Rate Sheet"}.pdf`);
+    }catch(e){alert("PDF export failed: "+e.message);}
+    setPdfLoading(false);
+  };
+
+  const allR=[...p.hostedRows,...p.nonHostedRows,...p.oneTimeRows];
+  const totalAnnual=[...p.hostedRows,...p.nonHostedRows].reduce((s,r)=>s+calcRow(r).annual,0);
+  const totalSavings=allR.reduce((s,r)=>{const l=parseFloat(r.listPrice)||0,n=parseFloat(r.netPrice)>=0?parseFloat(r.netPrice):l,u=parseFloat(r.units)||0;return s+Math.max(0,(u*l)-(u*n))},0);
+  const billingAmt=totalAnnual/{annual:1,quarterly:4,monthly:12}[p.billing];
+  const anyDiscount=hasDiscount(allR),showSavings=anyDiscount;
+
+  const addT=s=>()=>s(t=>[...t,{id:uid(),label:"New Item",note:"",value:"$0",valueNote:""}]);
+  const rmT=(s,id)=>s(t=>t.filter(x=>x.id!==id));
+  const updT=(s,id,f,v)=>s(t=>t.map(x=>x.id===id?{...x,[f]:v}:x));
+  const mk=field=>rows=>{const n=typeof rows==="function"?rows(p[field]):rows;upd({[field]:n})};
+
+  const ETR=({term,setter})=><div style={{display:"flex",padding:"9px 14px",borderBottom:"1px solid #f0f0f0",alignItems:"center",gap:8}}>
+    <div style={{flex:1}}>
+      <Field value={term.label} onChange={v=>updT(setter,term.id,"label",v)} style={{fontSize:11,color:"#555",display:"block",marginBottom:2}}/>
+      <Field value={term.note} onChange={v=>updT(setter,term.id,"note",v)} placeholder="Add note…" style={{fontSize:9,color:"#bbb",display:"block"}}/>
+    </div>
+    <div style={{display:"flex",alignItems:"center",gap:5,flexShrink:0}}>
+      <Field value={term.value} onChange={v=>updT(setter,term.id,"value",v)} style={{fontSize:13,fontWeight:500,color:"#111",textAlign:"right",width:70}}/>
+      <Field value={term.valueNote} onChange={v=>updT(setter,term.id,"valueNote",v)} placeholder="unit" style={{fontSize:10,color:"#bbb",width:45}}/>
+    </div>
+    <RmBtn onClick={()=>rmT(setter,term.id)}/>
+  </div>;
+
+  const card={background:"#fff",border:`1px solid ${BORDER}`,borderRadius:4,overflow:"hidden",marginBottom:18};
+  const iS=(ex={})=>({border:`1px solid ${BORDER}`,borderRadius:3,padding:"8px 10px",outline:"none",fontFamily:"inherit",width:"100%",boxSizing:"border-box",...ex});
+
+  const NavBar=()=>(
+    <div style={{background:NAV,display:"flex",alignItems:"center",padding:"0 20px",height:52,flexShrink:0,gap:4}}>
+      <button onClick={onBack} style={{background:"none",border:"none",color:"rgba(255,255,255,.5)",cursor:"pointer",fontSize:18,padding:"0 6px 0 0",lineHeight:1}}>←</button>
+      <div style={{fontSize:9,color:"rgba(255,255,255,.3)",textTransform:"uppercase",letterSpacing:"0.08em"}}>Clients</div>
+      <div style={{color:"rgba(255,255,255,.2)",fontSize:11,margin:"0 4px"}}>›</div>
+      <div style={{fontSize:9,color:"rgba(255,255,255,.4)",textTransform:"uppercase",letterSpacing:"0.08em"}}>{p.clientName}</div>
+      <div style={{color:"rgba(255,255,255,.2)",fontSize:11,margin:"0 4px"}}>›</div>
+      <div style={{fontSize:12,color:"rgba(255,255,255,.7)",fontWeight:600}}>{p.proposalName||"Untitled"}</div>
+      {[{k:"editor",l:"⚙  Editor"},{k:"preview",l:"👁  Preview"}].map(({k,l})=>(
+        <button key={k} onClick={()=>setView(k)} style={{background:view===k?TEAL:"transparent",color:view===k?"#fff":"rgba(255,255,255,.45)",border:"none",padding:"0 14px",height:52,fontSize:11,fontWeight:600,letterSpacing:"0.08em",textTransform:"uppercase",cursor:"pointer",borderBottom:view===k?"2px solid #fff":"2px solid transparent",transition:"all .15s",marginLeft:k==="editor"?16:0}}>{l}</button>
+      ))}
+      <div style={{marginLeft:"auto",display:"flex",alignItems:"center",gap:8}}>
+        {saveMsg&&<span style={{fontSize:10,color:GREEN,fontWeight:600}}>{saveMsg}</span>}
+        {!saved&&!saveMsg&&<span style={{fontSize:10,color:"rgba(255,165,0,.9)",fontWeight:600}}>Unsaved</span>}
+        <button onClick={handleSave} style={{background:saved?"rgba(255,255,255,.1)":TEAL,color:saved?"rgba(255,255,255,.55)":"#fff",border:"none",padding:"6px 14px",fontSize:10,fontWeight:700,letterSpacing:"0.08em",textTransform:"uppercase",cursor:"pointer",borderRadius:2,transition:"all .2s"}}>💾 Save</button>
+        <button onClick={()=>setShowSaveAs(true)} style={{background:"rgba(255,255,255,.08)",color:"rgba(255,255,255,.7)",border:"1px solid rgba(255,255,255,.15)",padding:"6px 14px",fontSize:10,fontWeight:700,letterSpacing:"0.08em",textTransform:"uppercase",cursor:"pointer",borderRadius:2}}>Save As</button>
+        <button onClick={handleExportPDF} disabled={pdfLoading} style={{background:pdfLoading?"#aaa":"#fff",color:pdfLoading?"#fff":NAV,border:"none",padding:"6px 14px",fontSize:10,fontWeight:700,letterSpacing:"0.08em",textTransform:"uppercase",cursor:pdfLoading?"not-allowed":"pointer",borderRadius:2,transition:"all .2s"}}>{pdfLoading?"Generating…":"📄 Export PDF"}</button>
+      </div>
+    </div>
+  );
+
+  const printArea=<div id="print-area" style={{position:"fixed",left:"-9999px",top:0,zIndex:-1,width:820,pointerEvents:"none"}}><CP p={p} totalAnnual={totalAnnual} billingAmt={billingAmt} totalSavings={totalSavings} showSavings={showSavings} anyDiscount={anyDiscount}/></div>;
+
+  if(view==="preview") return(
+    <div style={{display:"flex",flexDirection:"column",minHeight:"100vh"}}>
+      <NavBar/>
+      <div style={{background:"#c8cdd0",flex:1,padding:"28px 16px",display:"flex",justifyContent:"center",overflowY:"auto"}}><CP p={p} totalAnnual={totalAnnual} billingAmt={billingAmt} totalSavings={totalSavings} showSavings={showSavings} anyDiscount={anyDiscount}/></div>
+      {printArea}
+      {showSaveAs&&<SaveAsModal currentName={p.proposalName} clients={clients} currentClientId={p.clientId} onConfirm={handleSaveAs} onClose={()=>setShowSaveAs(false)}/>}
+    </div>
+  );
+
+  return(
+    <div style={{display:"flex",flexDirection:"column",minHeight:"100vh"}}>
+      <NavBar/>
+      {printArea}
+      <div style={{background:"#eef0f2",flex:1,padding:"28px 24px",overflowY:"auto"}}>
+        <div style={{maxWidth:880,margin:"0 auto"}}>
+
+          <div style={card}><SL>Proposal Details</SL>
+            <div style={{padding:"20px",display:"flex",gap:24,alignItems:"flex-start",flexWrap:"wrap"}}>
+              <div style={{flexShrink:0}}>
+                <div style={{fontSize:9,fontWeight:600,color:"#aaa",letterSpacing:"0.12em",textTransform:"uppercase",marginBottom:8}}>Client Logo</div>
+                <div onClick={()=>fileInputRef.current?.click()} onDragOver={e=>{e.preventDefault();e.currentTarget.style.borderColor=TEAL}} onDragLeave={e=>{e.currentTarget.style.borderColor=p.logo?TEAL:BORDER}} onDrop={e=>{e.preventDefault();handleLogoUpload(e.dataTransfer.files[0])}} style={{width:200,height:90,border:`2px dashed ${p.logo?TEAL:BORDER}`,borderRadius:4,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",cursor:"pointer",background:p.logo?"#f4fbf8":"#fafafa",overflow:"hidden",transition:"all .2s"}}>
+                  {p.logo?<img src={p.logo} alt="logo" style={{maxWidth:"100%",maxHeight:"100%",objectFit:"contain",padding:8}}/>:<><div style={{fontSize:22,color:"#ccc",lineHeight:1}}>↑</div><div style={{fontSize:9,color:"#aaa",marginTop:6,textAlign:"center",lineHeight:1.5}}>Click or drag & drop<br/>to upload logo</div></>}
+                </div>
+                {p.logo&&<button onClick={()=>upd({logo:null})} style={{background:"none",border:"none",color:"#bbb",fontSize:9,cursor:"pointer",marginTop:5,padding:0}}>✕ Remove</button>}
+                <input ref={fileInputRef} type="file" accept="image/*" style={{display:"none"}} onChange={e=>{handleLogoUpload(e.target.files[0]);e.target.value=""}}/>
+              </div>
+              <div style={{flex:1,minWidth:220,display:"flex",flexDirection:"column",gap:12}}>
+                <div><div style={{fontSize:9,fontWeight:600,color:"#aaa",letterSpacing:"0.12em",textTransform:"uppercase",marginBottom:5}}>Proposal Name</div><input value={p.proposalName||""} onChange={e=>upd({proposalName:e.target.value})} onFocus={e=>e.target.style.borderColor=TEAL} onBlur={e=>e.target.style.borderColor=BORDER} style={{...iS(),fontSize:13}}/></div>
+                <div><div style={{fontSize:9,fontWeight:600,color:"#aaa",letterSpacing:"0.12em",textTransform:"uppercase",marginBottom:5}}>Client Name (on document)</div><input value={p.clientName} onChange={e=>upd({clientName:e.target.value})} onFocus={e=>e.target.style.borderColor=TEAL} onBlur={e=>e.target.style.borderColor=BORDER} style={{...iS(),fontSize:14,fontFamily:"Georgia,serif",fontWeight:700,color:"#111"}}/></div>
+                <div><div style={{fontSize:9,fontWeight:600,color:"#aaa",letterSpacing:"0.12em",textTransform:"uppercase",marginBottom:5}}>Effective Date</div><input value={p.effectiveDate} onChange={e=>upd({effectiveDate:e.target.value})} onFocus={e=>e.target.style.borderColor=TEAL} onBlur={e=>e.target.style.borderColor=BORDER} style={{...iS(),fontSize:12,color:"#555"}}/></div>
+              </div>
+            </div>
+          </div>
+
+          <div style={card}><SL>Hosted Depositions</SL><div style={{padding:"0 12px 12px"}}>
+            <table style={{width:"100%",borderCollapse:"collapse",tableLayout:"fixed"}}><EC/><EH lc="Annual Total"/><tbody>{p.hostedRows.map(r=><SR key={r.id} row={r} setter={mk("hostedRows")}/>)}</tbody></table>
+            <AddBtn label="Add Row" onClick={()=>upd({hostedRows:[...p.hostedRows,{id:uid(),name:"New Service",feeType:"Per Hour",units:0,listPrice:0,netPrice:0}]})}/>
+          </div></div>
+
+          <div style={card}><SL>Non-Hosted Depositions</SL><div style={{padding:"0 12px 12px"}}>
+            <table style={{width:"100%",borderCollapse:"collapse",tableLayout:"fixed"}}><EC/><EH lc="Annual Total"/><tbody>{p.nonHostedRows.map(r=><SR key={r.id} row={r} setter={mk("nonHostedRows")}/>)}</tbody></table>
+            <AddBtn label="Add Row" onClick={()=>upd({nonHostedRows:[...p.nonHostedRows,{id:uid(),name:"New Service",feeType:"Depo / Year",units:0,listPrice:0,netPrice:0}]})}/>
+          </div></div>
+
+          <div style={card}><SL>One-Time Fees & Credits</SL><div style={{padding:"0 12px 12px"}}>
+            <table style={{width:"100%",borderCollapse:"collapse",tableLayout:"fixed"}}><EC/><EH lc="Savings"/><tbody>{p.oneTimeRows.map(r=><OTR key={r.id} row={r} setter={mk("oneTimeRows")}/>)}</tbody></table>
+            <AddBtn label="Add Row" onClick={()=>upd({oneTimeRows:[...p.oneTimeRows,{id:uid(),name:"New Fee",feeType:"One-time",units:1,listPrice:0,netPrice:0}]})}/>
+          </div></div>
+
+          <div style={card}><SL>Billing & Totals</SL>
+            <div style={{padding:"14px 16px 0"}}>
+              <div style={{fontSize:9,fontWeight:600,color:"#aaa",letterSpacing:"0.12em",textTransform:"uppercase",marginBottom:8}}>Billing Period</div>
+              <div style={{display:"flex",gap:6,marginBottom:16}}>{["annual","quarterly","monthly"].map(pp=><button key={pp} onClick={()=>upd({billing:pp})} style={{padding:"6px 16px",fontSize:9,fontWeight:700,letterSpacing:"0.1em",textTransform:"uppercase",cursor:"pointer",borderRadius:2,background:p.billing===pp?TEAL:"#fff",color:p.billing===pp?"#fff":TEAL,border:`1.5px solid ${TEAL}`,transition:"all .15s"}}>{pp}</button>)}</div>
+            </div>
+            <TB totalAnnual={totalAnnual} billingAmt={billingAmt} totalSavings={totalSavings} billing={p.billing} showSavings={showSavings}/>
+          </div>
+
+          <div style={card}>
+            <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",background:TEAL,padding:"5px 10px"}}>
+              <span style={{color:"#fff",fontSize:9,fontWeight:700,letterSpacing:"0.2em",textTransform:"uppercase"}}>Additional Terms</span>
+              <button onClick={()=>upd({showTerms:!p.showTerms})} style={{background:p.showTerms?"#fff":"rgba(255,255,255,.2)",border:"none",borderRadius:12,padding:"3px 10px 3px 6px",display:"flex",alignItems:"center",gap:6,cursor:"pointer",transition:"background .2s"}}>
+                <div style={{width:14,height:14,borderRadius:"50%",background:p.showTerms?TEAL:"rgba(255,255,255,.6)",transition:"background .2s"}}/>
+                <span style={{fontSize:9,fontWeight:600,color:p.showTerms?TEAL:"rgba(255,255,255,.8)",letterSpacing:"0.08em"}}>{p.showTerms?"ON — Visible to client":"OFF — Hidden from client"}</span>
+              </button>
+            </div>
+            {!p.showTerms&&<div style={{padding:"10px 14px",fontSize:10,color:"#aaa",fontStyle:"italic",background:"#fafafa"}}>Hidden from client preview</div>}
+            <div style={{background:"#f9fdfb",padding:"6px 14px",fontSize:10,color:"#888",fontStyle:"italic",borderBottom:"1px solid #e8f0ed"}}>Not included in contract — billed on an as-needed basis only.</div>
+            {p.baseTerms.map(t=><ETR key={t.id} term={t} setter={mk("baseTerms")}/>)}
+            <TSH>Remote Depos — Appearance Fees</TSH>
+            {p.remoteTerms.map(t=><ETR key={t.id} term={t} setter={mk("remoteTerms")}/>)}
+            <TSH>In-Person Depos — Appearance Fees</TSH>
+            {p.inPersonTerms.map(t=><ETR key={t.id} term={t} setter={mk("inPersonTerms")}/>)}
+            <div style={{padding:"10px 14px",display:"flex",gap:6,flexWrap:"wrap"}}>
+              <AddBtn label="Base Term" onClick={addT(mk("baseTerms"))}/><AddBtn label="Remote Term" onClick={addT(mk("remoteTerms"))}/><AddBtn label="In-Person Term" onClick={addT(mk("inPersonTerms"))}/>
+            </div>
+          </div>
+
+          <div style={card}><SL>Pricing Validity</SL>
+            <div style={{padding:"16px"}}>
+              <div style={{fontSize:9,fontWeight:600,color:"#aaa",letterSpacing:"0.12em",textTransform:"uppercase",marginBottom:8}}>Valid Through Date {!anyDiscount&&<span style={{marginLeft:8,color:"#f0a040",fontStyle:"italic",textTransform:"none",letterSpacing:0}}>⚠ No discounts set — hidden on preview</span>}</div>
+              <input value={p.pricingValidDate} onChange={e=>upd({pricingValidDate:e.target.value})} placeholder="e.g. 06/30/2026" onFocus={e=>e.target.style.borderColor=TEAL} onBlur={e=>e.target.style.borderColor=BORDER} style={{...iS(),fontSize:13,color:"#333",maxWidth:240}}/>
+            </div>
+          </div>
+
+        </div>
+      </div>
+      {showSaveAs&&<SaveAsModal currentName={p.proposalName} clients={clients} currentClientId={p.clientId} onConfirm={handleSaveAs} onClose={()=>setShowSaveAs(false)}/>}
+    </div>
+  );
+};
+
+// ── DASHBOARD ─────────────────────────────────────────────────────────────────
+const Dashboard=({clients,proposals,onOpenClient,onNewClient,onNewProposal,onDeleteClient})=>{
+  const[confirm,setConfirm]=useState(null);
+  const getCount=cid=>proposals.filter(p=>p.clientId===cid).length;
+  const getAnnual=cid=>proposals.filter(p=>p.clientId===cid).reduce((s,p)=>[...p.hostedRows,...p.nonHostedRows].reduce((ss,r)=>ss+calcRow(r).annual,s),0);
+  const getLast=cid=>{const ps=proposals.filter(p=>p.clientId===cid);if(!ps.length)return null;return ps.sort((a,b)=>new Date(b.updatedAt)-new Date(a.updatedAt))[0].updatedAt};
+  return(
+    <div style={{minHeight:"100vh",display:"flex",flexDirection:"column"}}>
+      <div style={{background:NAV,padding:"0 32px",height:56,display:"flex",alignItems:"center",justifyContent:"space-between",flexShrink:0}}>
+        <div style={{display:"flex",alignItems:"center",gap:12}}>
+          <div style={{fontFamily:"Georgia,serif",fontSize:16,fontWeight:700,color:"#fff"}}>Rate Sheet Builder</div>
+          <div style={{fontSize:9,color:"rgba(255,255,255,.3)",letterSpacing:"0.1em",textTransform:"uppercase",borderLeft:"1px solid rgba(255,255,255,.15)",paddingLeft:12}}>Depositions by Filevine</div>
+        </div>
+        <div style={{display:"flex",gap:10}}>
+          <button onClick={onNewClient} style={{background:"rgba(255,255,255,.1)",color:"rgba(255,255,255,.85)",border:"1px solid rgba(255,255,255,.2)",padding:"8px 18px",fontSize:11,fontWeight:700,letterSpacing:"0.08em",textTransform:"uppercase",cursor:"pointer",borderRadius:3}}>+ New Client</button>
+          <button onClick={()=>onNewProposal(null)} style={{background:TEAL,color:"#fff",border:"none",padding:"8px 20px",fontSize:11,fontWeight:700,letterSpacing:"0.08em",textTransform:"uppercase",cursor:"pointer",borderRadius:3}}>+ New Proposal</button>
+        </div>
+      </div>
+      <div style={{flex:1,padding:"32px",maxWidth:1100,margin:"0 auto",width:"100%"}}>
+        <div style={{marginBottom:28}}>
+          <h1 style={{fontFamily:"Georgia,serif",fontSize:24,fontWeight:700,color:DARK}}>Client Proposals</h1>
+          <div style={{fontSize:12,color:"#aaa",marginTop:3}}>{clients.length} client{clients.length!==1?"s":""} · {proposals.length} proposal{proposals.length!==1?"s":""}</div>
+        </div>
+        {clients.length===0?(
+          <div style={{textAlign:"center",padding:"80px 20px",background:"#fff",borderRadius:6,border:`1px solid ${BORDER}`}}>
+            <div style={{fontSize:40,marginBottom:16}}>📁</div>
+            <div style={{fontFamily:"Georgia,serif",fontSize:20,color:"#333",marginBottom:8}}>No clients yet</div>
+            <div style={{fontSize:12,color:"#aaa",marginBottom:24}}>Create a client folder or start a new proposal.</div>
+            <div style={{display:"flex",gap:12,justifyContent:"center"}}>
+              <button onClick={onNewClient} style={{background:"#fff",color:TEAL,border:`2px solid ${TEAL}`,padding:"10px 24px",fontSize:12,fontWeight:700,letterSpacing:"0.08em",textTransform:"uppercase",cursor:"pointer",borderRadius:3}}>+ New Client</button>
+              <button onClick={()=>onNewProposal(null)} style={{background:TEAL,color:"#fff",border:"none",padding:"10px 24px",fontSize:12,fontWeight:700,letterSpacing:"0.08em",textTransform:"uppercase",cursor:"pointer",borderRadius:3}}>+ New Proposal</button>
+            </div>
+          </div>
+        ):(
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(290px,1fr))",gap:16}}>
+            {clients.map(c=>{
+              const count=getCount(c.id),annual=getAnnual(c.id),last=getLast(c.id);
+              return<div key={c.id} className="hov" style={{background:"#fff",border:`1px solid ${BORDER}`,borderRadius:6,overflow:"hidden"}} onClick={()=>onOpenClient(c.id)}>
+                <div style={{background:TEAL,height:5}}/>
+                <div style={{padding:"18px 18px 14px"}}>
+                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:10}}>
+                    <div style={{display:"flex",alignItems:"center",gap:8}}><span style={{fontSize:18}}>📁</span><div style={{fontFamily:"Georgia,serif",fontSize:14,fontWeight:700,color:DARK}}>{c.name}</div></div>
+                    <button onClick={e=>{e.stopPropagation();setConfirm(c.id)}} style={{background:"none",border:"none",color:"#ddd",cursor:"pointer",fontSize:15,padding:0,lineHeight:1}} onMouseEnter={e=>e.currentTarget.style.color="#e05050"} onMouseLeave={e=>e.currentTarget.style.color="#ddd"}>×</button>
+                  </div>
+                  <div style={{fontSize:11,color:"#aaa",marginBottom:10}}>{count} proposal{count!==1?"s":""}{last?` · Updated ${fmtDate(last)}`:""}</div>
+                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                    {annual>0&&<div style={{fontFamily:"Georgia,serif",fontSize:13,fontWeight:700,color:TEAL}}>{money(annual)}<span style={{fontSize:9,color:"#bbb",fontFamily:"inherit",fontWeight:400}}>/yr</span></div>}
+                    <button onClick={e=>{e.stopPropagation();onNewProposal(c.id)}} style={{background:"none",border:`1px dashed ${TEAL}`,color:TEAL,fontSize:9,fontWeight:600,letterSpacing:"0.08em",textTransform:"uppercase",padding:"3px 8px",cursor:"pointer",borderRadius:2,marginLeft:"auto"}}>+ New Proposal</button>
+                  </div>
+                </div>
+              </div>;
+            })}
+          </div>
+        )}
+      </div>
+      {confirm&&<ConfirmModal title="Delete client?" body={`This will delete all ${getCount(confirm)} proposal${getCount(confirm)!==1?"s":""} too. Cannot be undone.`} onConfirm={()=>{onDeleteClient(confirm);setConfirm(null)}} onClose={()=>setConfirm(null)}/>}
+    </div>
+  );
+};
+
+// ── CLIENT FOLDER VIEW ────────────────────────────────────────────────────────
+const ClientFolderView=({client,proposals,clients,onOpen,onNewProposal,onDelete,onBack})=>{
+  const[confirm,setConfirm]=useState(null);
+  const sorted=[...proposals].sort((a,b)=>new Date(b.updatedAt)-new Date(a.updatedAt));
+  return(
+    <div style={{minHeight:"100vh",display:"flex",flexDirection:"column"}}>
+      <div style={{background:NAV,padding:"0 32px",height:56,display:"flex",alignItems:"center",justifyContent:"space-between",flexShrink:0}}>
+        <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <button onClick={onBack} style={{background:"none",border:"none",color:"rgba(255,255,255,.5)",cursor:"pointer",fontSize:18,padding:"0 6px 0 0",lineHeight:1}}>←</button>
+          <button onClick={onBack} style={{background:"none",border:"none",color:"rgba(255,255,255,.4)",cursor:"pointer",fontSize:11,padding:0,textDecoration:"underline",textDecorationColor:"rgba(255,255,255,.2)"}}>All Clients</button>
+          <div style={{color:"rgba(255,255,255,.25)",fontSize:11}}>›</div>
+          <div style={{fontFamily:"Georgia,serif",fontSize:14,fontWeight:700,color:"#fff"}}>{client.name}</div>
+        </div>
+        <button onClick={onNewProposal} style={{background:TEAL,color:"#fff",border:"none",padding:"8px 20px",fontSize:11,fontWeight:700,letterSpacing:"0.08em",textTransform:"uppercase",cursor:"pointer",borderRadius:3}}>+ New Proposal</button>
+      </div>
+      <div style={{flex:1,padding:"32px",maxWidth:1100,margin:"0 auto",width:"100%"}}>
+        <div style={{marginBottom:24}}>
+          <h1 style={{fontFamily:"Georgia,serif",fontSize:22,fontWeight:700,color:DARK}}>📁 {client.name}</h1>
+          <div style={{fontSize:12,color:"#aaa",marginTop:3}}>{proposals.length} proposal{proposals.length!==1?"s":""}</div>
+        </div>
+        {proposals.length===0?(
+          <div style={{textAlign:"center",padding:"60px 20px",background:"#fff",borderRadius:6,border:`1px solid ${BORDER}`}}>
+            <div style={{fontSize:32,marginBottom:12}}>📄</div>
+            <div style={{fontFamily:"Georgia,serif",fontSize:18,color:"#333",marginBottom:8}}>No proposals yet</div>
+            <div style={{fontSize:12,color:"#aaa",marginBottom:20}}>Create the first proposal for this client.</div>
+            <button onClick={onNewProposal} style={{background:TEAL,color:"#fff",border:"none",padding:"10px 28px",fontSize:12,fontWeight:700,letterSpacing:"0.08em",textTransform:"uppercase",cursor:"pointer",borderRadius:3}}>+ New Proposal</button>
+          </div>
+        ):(
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(270px,1fr))",gap:14}}>
+            {sorted.map(p=>(
+              <div key={p.id} className="hov" style={{background:"#fff",border:`1px solid ${BORDER}`,borderRadius:5,overflow:"hidden"}} onClick={()=>onOpen(p.id)}>
+                <div style={{background:TEAL,height:4}}/>
+                <div style={{padding:"14px 16px"}}>
+                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:5}}>
+                    <div style={{fontWeight:700,fontSize:13,color:DARK,flex:1,paddingRight:8,lineHeight:1.3}}>{p.proposalName||"Untitled"}</div>
+                    <button onClick={e=>{e.stopPropagation();setConfirm(p.id)}} style={{background:"none",border:"none",color:"#ddd",cursor:"pointer",fontSize:15,padding:0,lineHeight:1,flexShrink:0}} onMouseEnter={e=>e.currentTarget.style.color="#e05050"} onMouseLeave={e=>e.currentTarget.style.color="#ddd"}>×</button>
+                  </div>
+                  <div style={{fontSize:10,color:"#aaa",marginBottom:8}}>{p.effectiveDate}</div>
+                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                    <div style={{fontSize:10,color:"#bbb"}}>Updated {fmtDate(p.updatedAt)}</div>
+                    <div style={{fontFamily:"Georgia,serif",fontSize:13,fontWeight:700,color:TEAL}}>{money([...p.hostedRows,...p.nonHostedRows].reduce((s,r)=>s+calcRow(r).annual,0))}<span style={{fontSize:9,color:"#bbb",fontFamily:"inherit",fontWeight:400}}>/yr</span></div>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      {confirm&&<ConfirmModal title="Delete proposal?" body="This cannot be undone." onConfirm={()=>{onDelete(confirm);setConfirm(null)}} onClose={()=>setConfirm(null)}/>}
+    </div>
+  );
+};
+
+// ── ROOT APP ──────────────────────────────────────────────────────────────────
+function App(){
+  const[clients,setClients]=useState(()=>ld(CL_KEY));
+  const[proposals,setProposals]=useState(()=>ld(PR_KEY));
+  const[page,setPage]=useState("dashboard");
+  const[curClientId,setCurClientId]=useState(null);
+  const[curProposalId,setCurProposalId]=useState(null);
+  const[showNewClient,setShowNewClient]=useState(false);
+  const[showNewProposal,setShowNewProposal]=useState(false);
+  const[newProposalPreselect,setNewProposalPreselect]=useState(null);
+
+  const svC=l=>{setClients(l);sv(CL_KEY,l)};
+  const svP=l=>{setProposals(l);sv(PR_KEY,l)};
+
+  const handleNewClient=name=>{
+    const c={id:"c_"+Date.now()+"_"+uid(),name,createdAt:new Date().toISOString()};
+    svC([...clients,c]);setShowNewClient(false);setCurClientId(c.id);setPage("client");
+  };
+
+  const handleNewProposal=({selectedClientId,newClientName,proposalName})=>{
+    let clientId=selectedClientId,clientName=clients.find(c=>c.id===clientId)?.name||newClientName;
+    if(!clientId&&newClientName){const c={id:"c_"+Date.now()+"_"+uid(),name:newClientName,createdAt:new Date().toISOString()};svC([...clients,c]);clientId=c.id;clientName=newClientName;}
+    const p={...blankProposal(clientId,clientName),proposalName};
+    svP([...proposals,p]);setShowNewProposal(false);setCurClientId(clientId);setCurProposalId(p.id);setPage("editor");
+  };
+
+  const curClient=clients.find(c=>c.id===curClientId);
+  const curProposal=proposals.find(p=>p.id===curProposalId);
+  const clientProposals=proposals.filter(p=>p.clientId===curClientId);
+
+  if(page==="editor"&&curProposal) return(
+    <EditorPage proposal={curProposal} clients={clients}
+      onSave={u=>svP(proposals.map(p=>p.id===u.id?u:p))}
+      onSaveAs={copy=>svP([...proposals,copy])}
+      onBack={()=>{setCurClientId(curProposal.clientId);setPage("client")}}
+    />
+  );
+
+  if(page==="client"&&curClient) return(
+    <>
+      <ClientFolderView client={curClient} proposals={clientProposals} clients={clients}
+        onOpen={id=>{setCurProposalId(id);setPage("editor")}}
+        onNewProposal={()=>{setNewProposalPreselect(curClient.id);setShowNewProposal(true)}}
+        onDelete={id=>svP(proposals.filter(p=>p.id!==id))}
+        onBack={()=>setPage("dashboard")}
+      />
+      {showNewProposal&&<NewProposalModal clients={clients} preselectedClientId={newProposalPreselect} onConfirm={handleNewProposal} onClose={()=>{setShowNewProposal(false);setNewProposalPreselect(null)}}/>}
+    </>
+  );
+
+  return(
+    <>
+      <Dashboard clients={clients} proposals={proposals}
+        onOpenClient={id=>{setCurClientId(id);setPage("client")}}
+        onNewClient={()=>setShowNewClient(true)}
+        onNewProposal={preselect=>{setNewProposalPreselect(preselect);setShowNewProposal(true)}}
+        onDeleteClient={id=>{svC(clients.filter(c=>c.id!==id));svP(proposals.filter(p=>p.clientId!==id))}}
+      />
+      {showNewClient&&<NewClientModal onConfirm={handleNewClient} onClose={()=>setShowNewClient(false)}/>}
+      {showNewProposal&&<NewProposalModal clients={clients} preselectedClientId={newProposalPreselect} onConfirm={handleNewProposal} onClose={()=>{setShowNewProposal(false);setNewProposalPreselect(null)}}/>}
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
